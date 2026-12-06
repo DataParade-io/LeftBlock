@@ -1082,7 +1082,7 @@ def cmd_ci(args):
         print_err("leftblock ci must run inside a Git repository.")
         sys.exit(ci.EXIT_REFUSED)
     try:
-        code = ci.run_ci(top.stdout.strip(), args.sha, post_status=not args.no_status, dry_run=args.dry_run)
+        code = ci.run_ci(top.stdout.strip(), args.sha, publish=not args.no_status, dry_run=args.dry_run)
     except ci.CiRefusal as refusal:
         print_err(str(refusal))
         sys.exit(ci.EXIT_REFUSED)
@@ -1151,7 +1151,7 @@ def main():
                     "The exit status is the CI command's; a refusal exits 2.",
     )
     ci_p.add_argument("--sha", default="HEAD", help="Commit to test; must resolve to HEAD (default HEAD)")
-    ci_p.add_argument("--no-status", action="store_true", help="Write the receipt only; do not post a commit status")
+    ci_p.add_argument("--no-status", action="store_true", help="Write the local receipt only; do not publish it (no commit status, no SSM parameter)")
     ci_p.add_argument("--dry-run", action="store_true", help="Check the preconditions and say what would happen; run nothing, write nothing")
 
     hook_p = subparsers.add_parser("hook", help="Run checkers (used internally by git hook)")

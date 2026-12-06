@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -13,6 +15,9 @@ DEFAULT_STATUS_CONTEXT = "leftblock/ci"
 SIGNATURE_PREFIX = "hmac-sha256:"
 SIGNATURE_DESCRIPTION_LENGTH = 12
 EXIT_REFUSED = 2
+STORE_GITHUB_STATUS = "github-status"
+STORE_SSM_PREFIX = "aws-ssm:"
+SSM_PREFIX_PATTERN = re.compile(r"^(/[A-Za-z0-9_.-]+)+$")
 
 TOOL_VERSION_COMMANDS = {
     "node": ["node", "-v"],
@@ -65,7 +70,24 @@ def read_ci_settings(repo_root: str) -> Dict[str, Any]:
     sign = ci_section.get("sign", False)
     if not isinstance(sign, bool):
         raise CiRefusal("ci.sign in .leftblock.yml must be true or false.")
-    return {"command": command, "status_context": context, "sign": sign}
+    receipt_store = ci_section.get("receipt_store", STORE_GITHUB_STATUS)
+    parse_receipt_store(receipt_store)
+    return {"command": command, "status_context": context, "sign": sign, "receipt_store": receipt_store}
+
+
+def parse_receipt_store(value: Any) -> Dict[str, Optional[str]]:
+    """Return {"kind": "github-status"} or {"kind": "aws-ssm", "prefix": "/..."}, or refuse."""
+    if value == STORE_GITHUB_STATUS:
+        return {"kind": STORE_GITHUB_STATUS, "prefix": None}
+    if isinstance(value, str) and value.startswith(STORE_SSM_PREFIX):
+        prefix = value[len(STORE_SSM_PREFIX):]
+        if SSM_PREFIX_PATTERN.match(prefix):
+            return {"kind": "aws-ssm", "prefix": prefix}
+        raise CiRefusal(
+            "ci.receipt_store in .leftblock.yml has an invalid SSM parameter path prefix %r: it must start with "
+            "'/', have no trailing '/' and use only letters, digits and _ . - between slashes." % prefix
+        )
+    raise CiRefusal("ci.receipt_store in .leftblock.yml must be 'github-status' or 'aws-ssm:<parameter path prefix>'.")
 
 
 def resolve_exact_head(repo_root: str, requested_sha: str) -> Dict[str, str]:
@@ -150,8 +172,34 @@ def post_commit_status(repo_root: str, receipt: Dict[str, Any], status_context: 
         raise RuntimeError("Posting the commit status failed: %s" % (proc.stderr.strip() or "gh exited %d" % proc.returncode))
 
 
-def run_ci(repo_root: str, requested_sha: str, post_status: bool, dry_run: bool) -> int:
+def ssm_parameter_name(prefix: str, receipt: Dict[str, Any]) -> str:
+    return "%s/%s" % (prefix, receipt["sha"])
+
+
+def publish_receipt_to_ssm(repo_root: str, receipt: Dict[str, Any], prefix: str) -> str:
+    """Put the receipt into SSM as a String parameter; the value travels in a private temp file, never in argv."""
+    name = ssm_parameter_name(prefix, receipt)
+    value = json.dumps(receipt, separators=(",", ":"), sort_keys=True)
+    handle, path = tempfile.mkstemp(prefix="leftblock-receipt-", suffix=".json")
+    try:
+        with os.fdopen(handle, "w") as stream:
+            stream.write(value)
+        argv = ["aws", "ssm", "put-parameter", "--name", name, "--type", "String", "--overwrite",
+                "--value", "file://" + path]
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, cwd=repo_root, check=False)
+        except OSError:
+            raise RuntimeError("The aws command could not run; install the AWS CLI or pass --no-status.")
+    finally:
+        os.unlink(path)
+    if proc.returncode != 0:
+        raise RuntimeError("Publishing the receipt to SSM failed: %s" % (proc.stderr.strip() or "aws exited %d" % proc.returncode))
+    return name
+
+
+def run_ci(repo_root: str, requested_sha: str, publish: bool, dry_run: bool) -> int:
     settings = read_ci_settings(repo_root)
+    store = parse_receipt_store(settings["receipt_store"])
     identity = resolve_exact_head(repo_root, requested_sha)
     secret = None
     if settings["sign"]:
@@ -163,7 +211,11 @@ def run_ci(repo_root: str, requested_sha: str, post_status: bool, dry_run: bool)
     if dry_run:
         print("leftblock ci (dry run): would run `%s` on %s (tree %s)" % (settings["command"], identity["sha"], identity["tree"]))
         print("  receipt: %s" % os.path.join(receipts_directory(repo_root), identity["sha"] + ".json"))
-        print("  status: %s" % ("would post %s" % settings["status_context"] if post_status else "not posted"))
+        if store["kind"] == "aws-ssm":
+            target = ssm_parameter_name(store["prefix"], identity)
+            print("  publish: %s" % ("would publish the receipt to SSM parameter %s" % target if publish else "not published"))
+        else:
+            print("  status: %s" % ("would post %s" % settings["status_context"] if publish else "not posted"))
         print("  signed: %s" % ("yes" if secret is not None else "no"))
         return 0
 
@@ -180,12 +232,16 @@ def run_ci(repo_root: str, requested_sha: str, post_status: bool, dry_run: bool)
     path = write_receipt(repo_root, receipt)
     print("leftblock ci: %s on %s; receipt %s" % (receipt["result"], identity["sha"], path))
 
-    if post_status:
+    if publish:
         try:
-            post_commit_status(repo_root, receipt, settings["status_context"])
+            if store["kind"] == "aws-ssm":
+                name = publish_receipt_to_ssm(repo_root, receipt, store["prefix"])
+                message = "published the receipt to SSM parameter %s" % name
+            else:
+                post_commit_status(repo_root, receipt, settings["status_context"])
+                message = "posted %s as %s" % (settings["status_context"], receipt["result"])
         except RuntimeError as error:
             print("leftblock ci: %s" % error, file=sys.stderr)
             return exit_code if exit_code != 0 else 1
-        print("leftblock ci: posted %s as %s" % (settings["status_context"], receipt["result"]))
+        print("leftblock ci: %s" % message)
     return exit_code
-

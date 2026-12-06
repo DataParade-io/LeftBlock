@@ -14,7 +14,8 @@ Feature: Receipts for a local CI run
   times, tool versions, the LeftBlock version and the host. When signing, the
   signature is hmac-sha256 over "sha|tree|result|finished_at". Unless
   --no-status is given, the result is posted with "gh api" as a commit status,
-  failure included, so a deploy gate sees red. The exit status is the CI
+  failure included, so a deploy gate sees red (or published to AWS SSM: see the
+  last section). The exit status is the CI
   command's; a refusal exits 2. The receipt guards against mistakes, such as
   forgetting to run the checks or deploying a red commit. It does not guard
   against a malicious committer: anyone holding the GitHub token can post the
@@ -133,3 +134,100 @@ Feature: Receipts for a local CI run
     And stderr contains "ci.sign"
     And the CI command did not run
     And no commit status was posted
+
+  # --- Publishing the receipt to AWS SSM --------------------------------------
+
+  # "receipt_store" is optional. Absent or "github-status" is everything above.
+  # "aws-ssm:<prefix>" publishes the receipt JSON, compact, as the SSM String
+  # parameter "<prefix>/<sha>" (overwriting) with the aws CLI and the operator's
+  # ambient short-lived credentials, and posts no commit status, so a deploy
+  # needs no long-lived GitHub token. The value is passed as file:// input and
+  # never appears on a command line. --no-status publishes nothing.
+
+  Scenario: A passing run publishes the receipt to SSM and posts no commit status
+    Given a repository whose committed policy runs the CI command "true" and the receipt store set to aws-ssm:/ci/receipts
+    And the GitHub CLI is replaced by a recording stand-in
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci"
+    Then the exit code is 0
+    And the AWS CLI put the parameter "/ci/receipts/" followed by the HEAD commit as an overwritten String
+    And the published value is the compact JSON of the receipt for HEAD
+    And the published value says the result is "success"
+    And no commit status was posted
+
+  Scenario: A failing run publishes a failure receipt
+    Given a repository whose committed policy runs the CI command "exit 3" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci"
+    Then the exit code is 3
+    And the published value is the compact JSON of the receipt for HEAD
+    And the published value says the result is "failure"
+
+  Scenario: The receipt never appears as a command-line value
+    Given a repository whose committed policy runs the CI command "true" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci"
+    Then the AWS CLI was given the value as file:// input
+    And no AWS CLI argument contains the receipt
+
+  Scenario: A receipt that cannot be published is reported and the run fails
+    Given a repository whose committed policy runs the CI command "true" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a stand-in that refuses
+    When I run "leftblock ci"
+    Then the exit code is 1
+    And stderr contains "Publishing the receipt to SSM failed: An error occurred (AccessDeniedException)"
+    And the receipt for HEAD says the result is "success"
+
+  Scenario: A failing command keeps its own exit status when publishing also fails
+    Given a repository whose committed policy runs the CI command "exit 3" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a stand-in that refuses
+    When I run "leftblock ci"
+    Then the exit code is 3
+    And stderr contains "Publishing the receipt to SSM failed"
+
+  Scenario Outline: An invalid receipt store is refused before anything runs
+    Given a repository whose committed policy runs the CI command "touch ci-ran" and the receipt store set to <store>
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci"
+    Then the exit code is 2
+    And stderr contains "ci.receipt_store"
+    And the CI command did not run
+    And there is no receipt for HEAD
+    And nothing was published to SSM
+
+    Examples:
+      | store                    |
+      | aws-ssm:ci/receipts      |
+      | aws-ssm:/ci/receipts/    |
+      | aws-ssm:/                |
+      | aws-ssm:                 |
+      | aws-ssm://ci             |
+      | aws-ssm:/ci receipts     |
+      | s3:/ci/receipts          |
+
+  Scenario: --no-status publishes nothing to SSM
+    Given a repository whose committed policy runs the CI command "true" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci --no-status"
+    Then the exit code is 0
+    And the receipt for HEAD says the result is "success"
+    And nothing was published to SSM
+
+  Scenario: --dry-run names the SSM parameter and runs nothing
+    Given a repository whose committed policy runs the CI command "touch ci-ran" and the receipt store set to aws-ssm:/ci/receipts
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci --dry-run"
+    Then the exit code is 0
+    And stdout contains "would publish the receipt to SSM parameter /ci/receipts/"
+    And the CI command did not run
+    And there is no receipt for HEAD
+    And nothing was published to SSM
+
+  Scenario: The github-status store is the same as no setting
+    Given a repository whose committed policy runs the CI command "true" and the receipt store set to github-status
+    And the GitHub CLI is replaced by a recording stand-in
+    And the AWS CLI is replaced by a recording stand-in
+    When I run "leftblock ci"
+    Then the exit code is 0
+    And the commit status posted for HEAD has state "success" and context "leftblock/ci"
+    And nothing was published to SSM
