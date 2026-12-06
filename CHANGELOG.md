@@ -8,6 +8,29 @@ remain unchanged; commit links retain their original hashes.
 
 <!-- version list -->
 
+## v0.10.1 (2026-12-06)
+
+### Bug Fixes
+
+- Record overrides for findings in UUID-named paths
+  ([`829eb00`](https://github.com/DataParade-io/LeftBlock/commit/829eb00499e3cb267d71d1967d9cffda961fe072))
+
+`leftblock allow` always failed with "The reason would itself be flagged" for leftblock-session-uuid
+  findings in a path containing a UUID (Kanbus ANTH-<uuid> story folders, pod articles). The reason
+  was not the cause: each allow entry stores the finding's file path in `file`, and that path
+  carried the bare UUID, so the re-scan of the staged allow file flagged it and the entry was rolled
+  back.
+
+Entries now store UUID-shaped parts of the path as `<uuid>`, and matching applies the same mapping
+  to both sides. The id still hashes the real path and matched text, so an entry stays bound to one
+  value in one file. Rule detection is unchanged, and a UUID in --reason is still refused.
+
+### Testing
+
+- Gherkin scenario for overriding a UUID finding in a UUID-named path
+  ([`a4a5c79`](https://github.com/DataParade-io/LeftBlock/commit/a4a5c7940f8bb8d8de1ec58dd0d378175e7c5e1e))
+
+
 ## v0.10.0 (2026-11-02)
 
 ### Features
