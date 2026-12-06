@@ -46,6 +46,18 @@ Feature: Recorded overrides
     And the staged allow file does not contain any flagged value
 
   @gitleaks
+  Scenario: A finding in a path that contains the same UUID can be overridden
+    Given a repository with LeftBlock installed as a local check-only gate
+    And a staged file "article.md" in a folder named after a synthetic session UUID
+    When I note the finding ids from a dry run
+    And I record an override for the noted findings because "Permanent pod article id, reviewed"
+    Then the exit code is 0
+    And the staged allow file has an entry for rule "leftblock-session-uuid" in "ANTH-<uuid>/article.md" with the reason "Permanent pod article id, reviewed"
+    And the staged allow file does not contain any flagged value
+    When I commit the staged files
+    Then the commit succeeds
+
+  @gitleaks
   Scenario: Recording an override does not commit anything
     Given a repository with LeftBlock installed as a local check-only gate
     And a staged file "page.tsx" containing a synthetic personal email

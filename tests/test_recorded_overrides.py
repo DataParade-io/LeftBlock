@@ -16,6 +16,9 @@ EMAIL = "info" + "@" + "public-role" + ".co"
 OTHER_EMAIL = "help" + "@" + "public-role" + ".co"
 PAGE = "page.tsx"
 REASON = "Public role address for the site"
+# Synthetic, shaped like a session UUID so the shipped rule flags it.
+UUID = "-".join(["6f1c2a9e", "4b7d", "4c3a", "9d5e", "1a2b3c4d5e6f"])
+ID_LINE = "id: https://example-pod.test/kb/" + UUID
 
 
 @unittest.skipUnless(GITLEAKS, "Gitleaks must be installed for actual scanner tests")
@@ -324,6 +327,54 @@ class RecordedOverrideTests(RepositoryFixture):
         self.assertEqual(refused.returncode, 1)
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(self.index_blob(), staged)
+
+    def test_uuid_finding_in_uuid_named_path_can_be_allowed(self):
+        # Pod articles live in folders named after a UUID, so the entry's
+        # `file` field used to carry a bare UUID and the allow file was flagged.
+        name = f"stories/ANTH-{UUID}/article.md"
+        (self.repo / "stories" / f"ANTH-{UUID}").mkdir(parents=True)
+        self.write_stage(f"---\n{ID_LINE}\n---\n", name=name)
+        proc = self.check()
+        self.assertNotEqual(proc.returncode, 0)
+        ids = self.ids(proc)
+        self.assertEqual(len(ids), 1)
+        allowed = self.allow(ids[0], reason="Permanent pod article id, reviewed")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        staged = self.git("show", ":.leftblock-allow.yml", check=True).stdout
+        self.assertNotIn(UUID, staged)
+        entry = yaml.safe_load(staged)["allow"][0]
+        self.assertEqual((entry["id"], entry["rule"]), (ids[0], "leftblock-session-uuid"))
+        check = self.check()
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn("Override applied", check.stderr)
+        self.assertEqual(self.git("commit", "-m", "test: allowed").returncode, 0)
+
+    def test_allowing_one_uuid_does_not_allow_another_uuid(self):
+        other = "-".join(["0a1b2c3d", "5e6f", "4a7b", "8c9d", "0e1f2a3b4c5d"])
+        first, second = f"one/ANTH-{UUID}/a.md", f"two/ANTH-{other}/a.md"
+        for name in (first, second):
+            (self.repo / name).parent.mkdir(parents=True)
+            self.write_stage(f"id: {UUID if name == first else other}\n", name=name)
+        ids = self.ids(self.check())
+        self.assertEqual(len(ids), 2)
+        # Bind the id to the first file's finding only.
+        only = [i for i in ids if i == hashlib.sha256(
+            f"leftblock-session-uuid\0{first}\0{UUID}".encode()).hexdigest()[:16]]
+        self.assertEqual(len(only), 1)
+        self.assertEqual(self.allow(only[0]).returncode, 0)
+        proc = self.check()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(len(self.ids(proc)), 1)
+        self.assertNotIn(only[0], self.ids(proc))
+
+    def test_reason_with_uuid_is_still_refused(self):
+        self.write_stage(f"{ID_LINE}\n")
+        ident = self.ids(self.check())[0]
+        proc = self.allow(ident, reason=f"Pod article {UUID} is public")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("The reason would itself be flagged (rule leftblock-session-uuid)", proc.stderr)
+        self.assertFalse((self.repo / ".leftblock-allow.yml").exists())
+        self.assertEqual(self.index_blob(), "")
 
     def test_finding_in_allow_file_has_no_id_and_friendly_message(self):
         ident = self.blocked_id()
