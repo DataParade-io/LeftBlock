@@ -247,6 +247,11 @@ allow:
   the rest of the line (a minified file that gains a class name, say) do not.
   The same value flagged by the same rule on several lines of one file is one
   reviewed value, so one entry covers all of those lines.
+- **Paths with a UUID.** The allow file is scanned like any staged file, so an
+  entry never stores a UUID. In `file`, a UUID-shaped part of the path (a
+  Kanbus `ANTH-<uuid>` folder, say) is written as `<uuid>`. The id still hashes
+  the real path, so an entry covers exactly the one value in the one file it
+  was recorded for. A UUID typed into `--reason` is still refused.
 - **Older entries still work.** Entries recorded by earlier versions hash the
   whole line. A finding is allowed if either its value-based id or that
   line-based id is in the file, so existing `.leftblock-allow.yml` files need

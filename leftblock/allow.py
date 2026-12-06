@@ -31,6 +31,19 @@ ALLOW_HEADER = (
 )
 
 
+# The allow file is scanned like any staged file, so it must never carry the
+# value a rule flags. A path can: Kanbus story folders and pod articles are
+# named after a UUID. Entries store the path with those parts replaced; the id
+# still hashes the real path, so the entry stays bound to exactly one file.
+_UUID_IN_PATH = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z])")
+PATH_UUID_PLACEHOLDER = "<uuid>"
+
+
+def entry_path(file):
+    """The form of a file path stored in, and matched against, the allow file."""
+    return _UUID_IN_PATH.sub(PATH_UUID_PLACEHOLDER, file)
+
+
 class AllowError(Exception):
     pass
 
@@ -205,7 +218,7 @@ def load_allowlist(repo_root):
 def apply_allowlist(results, entries):
     """Move allowed findings out of the results; return [(finding, reason)]."""
     index = {
-        (e["id"], e["rule"], e["file"]): " ".join(e["reason"].split()) for e in entries
+        (e["id"], e["rule"], entry_path(e["file"])): " ".join(e["reason"].split()) for e in entries
     }
     # Entries recorded before match-based ids hash the whole line; they still apply.
     allowed = []
@@ -215,6 +228,7 @@ def apply_allowlist(results, entries):
         remaining = []
         for finding in result.findings:
             rule, file = finding.get("RuleID"), finding.get("File")
+            file = entry_path(file) if isinstance(file, str) else file
             hit = next((i for i in (finding.get("id"), finding.get("legacy_id"))
                         if i and (i, rule, file) in index), None)
             if hit:
@@ -243,7 +257,7 @@ def _render(entries):
         added = str(e.get("added", ""))
         out.append(f"  - id: {_quote(e['id'])}\n")
         out.append(f"    rule: {_quote(e['rule'])}\n")
-        out.append(f"    file: {_quote(e['file'])}\n")
+        out.append(f"    file: {_quote(entry_path(e['file']))}\n")
         if e.get("kind"):
             out.append(f"    kind: {_quote(e['kind'])}\n")
         out.append(f"    reason: {_quote(' '.join(e['reason'].split()))}\n")
