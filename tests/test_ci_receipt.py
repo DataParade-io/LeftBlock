@@ -58,7 +58,8 @@ class ReadSettingsTests(unittest.TestCase):
 
     def test_defaults(self):
         settings = self.read({"ci": {"command": "npm test"}})
-        self.assertEqual(settings, {"command": "npm test", "status_context": "leftblock/ci", "sign": False})
+        self.assertEqual(settings, {"command": "npm test", "status_context": "leftblock/ci", "sign": False,
+                                    "receipt_store": "github-status"})
 
     def test_missing_or_blank_command_is_refused(self):
         for config in ({}, {"ci": {}}, {"ci": {"command": "  "}}, {"ci": {"command": 5}}):
@@ -68,6 +69,49 @@ class ReadSettingsTests(unittest.TestCase):
     def test_non_boolean_sign_is_refused(self):
         with self.assertRaises(ci.CiRefusal):
             self.read({"ci": {"command": "true", "sign": "yes please"}})
+
+
+class ReceiptStoreTests(unittest.TestCase):
+    def test_github_status_and_ssm_prefixes_parse(self):
+        self.assertEqual(ci.parse_receipt_store("github-status"), {"kind": "github-status", "prefix": None})
+        self.assertEqual(ci.parse_receipt_store("aws-ssm:/ci/receipts"), {"kind": "aws-ssm", "prefix": "/ci/receipts"})
+        self.assertEqual(ci.parse_receipt_store("aws-ssm:/a_b.c-d"), {"kind": "aws-ssm", "prefix": "/a_b.c-d"})
+
+    def test_bad_stores_are_refused_naming_the_setting(self):
+        for value in ("aws-ssm:", "aws-ssm:/", "aws-ssm:ci", "aws-ssm:/ci/", "aws-ssm://ci", "aws-ssm:/c i",
+                      "aws-ssm:/ci/*", "s3:/x", "", None, 5):
+            with self.subTest(value=value), self.assertRaises(ci.CiRefusal) as raised:
+                ci.parse_receipt_store(value)
+            self.assertIn("ci.receipt_store", str(raised.exception))
+
+
+class PublishReceiptTests(unittest.TestCase):
+    def test_missing_aws_cli_suggests_install_or_no_status(self):
+        from unittest import mock
+        receipt = ci.build_receipt(IDENTITY, "true", 0, 1, "x", FINISHED_AT, TOOLS, None)
+        with mock.patch("leftblock.ci.subprocess.run", side_effect=FileNotFoundError("aws")):
+            with self.assertRaises(RuntimeError) as raised:
+                ci.publish_receipt_to_ssm(".", receipt, "/ci/receipts")
+        self.assertIn("install the AWS CLI", str(raised.exception))
+        self.assertIn("--no-status", str(raised.exception))
+
+    def test_temp_file_is_removed_even_when_aws_fails(self):
+        import os
+        from unittest import mock
+        receipt = ci.build_receipt(IDENTITY, "true", 0, 1, "x", FINISHED_AT, TOOLS, None)
+        seen = []
+
+        def fake_run(argv, **kwargs):
+            path = argv[argv.index("--value") + 1][len("file://"):]
+            seen.append(path)
+            self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+            return mock.Mock(returncode=1, stderr="denied\n")
+
+        with mock.patch("leftblock.ci.subprocess.run", side_effect=fake_run):
+            with self.assertRaises(RuntimeError) as raised:
+                ci.publish_receipt_to_ssm(".", receipt, "/ci/receipts")
+        self.assertEqual(str(raised.exception), "Publishing the receipt to SSM failed: denied")
+        self.assertFalse(os.path.exists(seen[0]))
 
 
 if __name__ == "__main__":

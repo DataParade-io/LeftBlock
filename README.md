@@ -503,11 +503,12 @@ ci:
   command: npm test            # one shell command; the repo decides what CI means
   status_context: leftblock/ci # GitHub commit status context (this is the default)
   sign: true                   # optional HMAC with the LEFTBLOCK_SECRET_PATH secret
+  receipt_store: github-status # optional: github-status (default) or aws-ssm:<prefix>
 ```
 
 ```bash
 leftblock ci                # test HEAD, write the receipt, post the status
-leftblock ci --no-status    # receipt only, for offline runs
+leftblock ci --no-status    # local receipt only, for offline runs: publish nothing
 leftblock ci --dry-run      # check the preconditions; run, write and post nothing
 ```
 
@@ -540,6 +541,41 @@ leftblock ci --dry-run      # check the preconditions; run, write and post nothi
    error is printed and the exit status is 1 (the CI command's status when it
    failed).
 5. The exit status is the CI command's status.
+
+### Publishing the receipt to AWS SSM (`ci.receipt_store`)
+
+The commit status needs a GitHub token in the deploy. To avoid long-lived keys,
+publish the receipt into the deploying AWS account instead, using your ambient
+short-lived AWS credentials (SSO, `AWS_PROFILE`, `AWS_REGION`: whatever the
+`aws` CLI would use; there are no profile settings in the config):
+
+```yaml
+ci:
+  command: npm test
+  receipt_store: aws-ssm:/papyrus/ci-receipts   # prefix: starts with "/", no trailing "/"
+```
+
+- `receipt_store` absent or `github-status` is the behaviour described above.
+- With `aws-ssm:<prefix>`, after the local receipt is written, the same receipt
+  JSON, compact (`separators=(",", ":")`, sorted keys), is put with
+  `aws ssm put-parameter --name <prefix>/<sha> --type String --overwrite --value file://<temp file>`
+  as a `String` parameter named `<prefix>/<sha>` (40-hex commit sha). The value
+  goes through a private (mode 0600) temp file that is deleted afterwards, so it
+  never appears on a command line. A failing run publishes its `failure`
+  receipt too, so a gate sees red rather than nothing. No commit status is
+  posted and `gh` is not needed. The build reads the parameter with its own IAM
+  role (`ssm:GetParameter` on the prefix); a standard parameter holds 4 KB, far
+  more than a receipt.
+- A prefix that does not start with `/`, ends with `/`, or uses characters other
+  than letters, digits and `_ . -` between slashes is refused with exit 2 before
+  anything runs, naming `ci.receipt_store`.
+- If publishing fails, `Publishing the receipt to SSM failed: <stderr>` goes to
+  stderr and the exit status is 1 when the CI command passed (the command's own
+  status when it failed). If `aws` is not installed the message suggests
+  installing the AWS CLI or passing `--no-status`.
+- `--no-status` writes the local receipt only and publishes nothing, for either
+  store. `--dry-run` names the SSM parameter it would publish to and runs
+  nothing.
 
 **Trust model.** The receipt guards against mistakes, such as forgetting to run
 the checks or deploying a red commit. It does not guard against a malicious
