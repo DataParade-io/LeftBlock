@@ -8,6 +8,22 @@ remain unchanged; commit links retain their original hashes.
 
 <!-- version list -->
 
+## v0.11.0 (2026-12-06)
+
+### Features
+
+- Publish CI receipts to AWS SSM with ci.receipt_store
+  ([#51](https://github.com/DataParade-io/LeftBlock/pull/51),
+  [`099077b`](https://github.com/DataParade-io/LeftBlock/commit/099077b4ff5fa311a7e8dc560faeea3ed897c71b))
+
+An optional ci.receipt_store of aws-ssm:<prefix> publishes the receipt JSON as the SSM String
+  parameter <prefix>/<sha> with the aws CLI and the operator's ambient short-lived credentials, so a
+  deploy needs no long-lived GitHub token. The value is passed as file:// input and never on a
+  command line. The default, github-status, is unchanged.
+
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+
+
 ## v0.10.1 (2026-12-06)
 
 ### Bug Fixes
