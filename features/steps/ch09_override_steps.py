@@ -55,6 +55,18 @@ def step_note_ids(context):
     assert context.noted_ids, "no finding ids shown:\n" + context.result.stderr
 
 
+@given('a staged file "{name}" in a folder named after a synthetic session UUID')
+def step_staged_in_uuid_folder(context, name):
+    """Stage ``<folder>/<name>`` where the folder is ``ANTH-<uuid>`` and the file repeats the UUID.
+
+    Like a pod article or a Kanbus story folder: the flagged value is also in the path.
+    """
+    content = world.synthesize(context, "session UUID")
+    folder = "ANTH-" + context.synthetic_values[-1]
+    world.write_file(context, os.path.join(folder, name), content)
+    world.git(context, "add", os.path.join(folder, name))
+
+
 # --- Recording overrides ------------------------------------------------
 
 @step('I record an override for the noted findings because "{reason}"')
