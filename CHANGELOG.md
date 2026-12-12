@@ -8,6 +8,9 @@ remain unchanged; commit links retain their original hashes.
 
 <!-- version list -->
 
+## v0.12.0 (2026-12-12)
+
+
 ## v0.11.0 (2026-12-06)
 
 ### Features
